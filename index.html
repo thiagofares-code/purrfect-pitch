@@ -28,7 +28,7 @@ import { SONGS, TIERS, STARS_TO_UNLOCK, parseSong, timeAt, beatAt, spbAt, lanesF
 import { buildVenues } from './venues.js?v=12';
 import { makePaw } from './paw.js?v=12';
 import { makeBand } from './band.js?v=13';
-const BUILD = 'v35'; // shown in the credits so you can tell a reload picked up the latest version; bump with songs.js?v=
+const BUILD = 'v36'; // shown in the credits so you can tell a reload picked up the latest version; bump with songs.js?v=
 const hz = m => 440 * 2 ** ((m-69)/12);
 
 // ---------- career progress (best stars/score per song, kept in this browser) ----------
@@ -48,13 +48,13 @@ const laneXs = n => Array.from({ length:n }, (_, i) => (i - (n-1)/2)*0.3);
 let LAY = LAYOUTS[4], LANES = LAY.map(g => ALL[g]), LANE_HEX = LAY.map(g => ALL_HEX[g]), LANE_X = laneXs(4), KEYS = [...'DFJK'];
 const HY = 0.95, HIT_Y = 1.45, TILT = 0.2, HIT_Z = -0.8, // HY: the highway's own height; it is lifted to HIT_Y at the hit line and tilted up by TILT rad
       LEN = 13, SPEED = 5.5, LEAD = 3;
+const lastStroke = [];
 const W_PERFECT = 0.07, W_GOOD = 0.15;
 const HOLD_MIN = 0.7; // seconds: notes at least this long become hold notes
 const perfNow = () => performance.now()/1000;
 
 // ---------- audio ----------
 let ctx, master, voiceBus, noise, lat = 0;
-const PITCH_UP = 3; // semitones: the choir sings a little above the written melody
 function initAudio(){
   if (ctx) { ctx.resume(); return; }
   ctx = new AudioContext({ latencyHint: 0.05 }); // 50 ms buffers: no crackle on the Quest, still quick enough for cues; songNow() subtracts it
@@ -63,10 +63,10 @@ function initAudio(){
   // voices: top end softened (no harsh edge or hiss) and a stage reverb, so the choir blends with the band
   voiceBus = ctx.createGain(); voiceBus.gain.value = 1.2;
   const shelf = ctx.createBiquadFilter(); shelf.type = 'highshelf'; shelf.frequency.value = 3500; shelf.gain.value = -4;
-  const soft = ctx.createBiquadFilter(); soft.type = 'lowpass'; soft.frequency.value = 6500; soft.Q.value = 0.5;
+  const soft = ctx.createBiquadFilter(); soft.type = 'lowpass'; soft.frequency.value = 4100; soft.Q.value = 0.5;
   const verb = ctx.createConvolver(), wet = ctx.createGain(), ir = ctx.createBuffer(2, ctx.sampleRate*1.6, ctx.sampleRate);
   for (let ch=0; ch<2; ch++){ const d = ir.getChannelData(ch); for (let i=0;i<d.length;i++) d[i] = (Math.random()*2-1) * (1 - i/d.length)**3; }
-  verb.buffer = ir; wet.gain.value = 0.35;
+  verb.buffer = ir; wet.gain.value = 0.16;
   voiceBus.connect(shelf).connect(soft).connect(master); soft.connect(verb).connect(wet).connect(master);
   noise = ctx.createBuffer(1, ctx.sampleRate*2, ctx.sampleRate);
   const d = noise.getChannelData(0); for (let i=0;i<d.length;i++) d[i] = Math.random()*2-1;
@@ -97,107 +97,103 @@ function boom(at){ // firework: a low thump and a crackle, from where it burst
     g.gain.setValueAtTime(0.0001, t + delay); g.gain.exponentialRampToValueAtTime(gain, t + delay + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + delay + dur);
     s.connect(fl).connect(g).connect(p); s.start(t + delay, Math.random()); s.stop(t + delay + dur + 0.05); }
 }
-// the choir: five cats, one per lane slot, each pre-tuned onto every note in its range (tools/tune.py:
-// Praat PSOLA, all within 8 cents of the note). A note plays from its lane's own cat when that cat covers
-// it, otherwise from the nearest cat that does. The synth is the fallback while samples load.
-// the choir's voices, picked by ear on audition.html: real meows (Pixabay) autotuned onto every note they sing (Praat PSOLA,
-// keeping 1.2 semitones of the cat's own curve; all within 9 cents). '<voice>_<midi>' is the whole meow, '_s' the same squeezed to 0.3 s
-const VOICE_DEFS = [
-  { name:'tabby',  natural:72.0, lo:62, hi:81 }, // cats 1 and 2
-  { name:'kitten', natural:81.1, lo:70, hi:88 }, // cat 3, the balcony soloist
-  { name:'kitty',  natural:82.5, lo:72, hi:91 }, // cats 4 and 5
-];
-const SLOT_VOICE = [0, 0, 1, 2, 2]; // choir slot (lane colour) -> voice
-const SHORT_NOTE = 0.45; // seconds: notes this short sing the quick '_s' meow
-const SAMPLES = {}; // name -> { key, midi, offset, dur, buf, loop }
+// Prefer complete recordings near the original pitch. Resample between anchors so
+// the colour changes with pitch, without squeezing the entire cry into each tap.
+import { VOICE_DEFS, SLOT_VOICE, arrange, tuneVoice } from './choir.js?v=36';
+const samples = VOICE_DEFS.map(() => []);
 const catPanners = [], voices = []; // per choir cat: its fixed 3D position, and the note it is singing
 const catPanner = (slot, at) => catPanners[slot] ||= (p => (p.connect(voiceBus), p))(panner(at, 2, true));
-const track = (slot, v) => (slot >= 0 && (voices[slot] = v), v);
 function loadVoices(){
-  for (const v of VOICE_DEFS) for (let m = v.lo; m <= v.hi; m++) for (const sfx of ['', '_s']) {
-    const key = `${v.name}_${m}`;
-    fetch(`sounds/tuned/${key}${sfx}.mp3`).then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b)).then(buf => {
-      const s = { key, midi: m, offset: 0, dur: buf.duration }; if (!sfx) s.loop = makeLoop(s, buf); s.buf = buf; SAMPLES[key + sfx] = s; }).catch(() => {}); }
-}
-// sustain loop for held notes: a whole number of pitch cycles from the middle of the vowel, with its end
-// trimmed to match its start and crossfaded into the samples just before it, so repeating it has no seam
-function makeLoop(v, buf){
-  const d = buf.getChannelData(0), sr = buf.sampleRate, P = sr / hz(v.midi);
-  const at = Math.floor((v.offset + v.dur*0.45)*sr), W = Math.round(P);
-  let L = Math.round(Math.max(1, Math.round(0.06*sr/P))*P), bestL = L, bestE = Infinity;
-  for (let l = L - (W>>2); l <= L + (W>>2); l++){ let e = 0; for (let j=0;j<W;j++){ const q = d[at+j] - d[at+l+j]; e += q*q; } if (e < bestE) { bestE = e; bestL = l; } }
-  L = bestL; const C = Math.min(2*W, L>>1), out = new AudioBuffer({ length:L, sampleRate:sr, numberOfChannels:1 }), o = out.getChannelData(0);
-  for (let j=0;j<L;j++) o[j] = d[at+j];
-  for (let j=0;j<C;j++){ const w = j/C; o[L-C+j] = d[at+L-C+j]*(1-w) + d[at-C+j]*w; }
-  return out;
-}
-// this cat's voice at the note (clamped into its range, then shifted the last bit); crowd meows (slot -1) use the first voice
-function pickVoice(m, slot = -1){
-  const v = VOICE_DEFS[SLOT_VOICE[slot] ?? 0], n = Math.min(v.hi, Math.max(v.lo, Math.round(m)));
-  return SAMPLES[`${v.name}_${n}`] || Object.values(SAMPLES).find(s => s.loop) || null;
-}
-// octave that keeps a melody closest to the cats' natural range (synth uses it too, so both sound alike)
-function bestShift(notes){
-  const roots = VOICE_DEFS.map(v => v.natural), cost = k => notes.reduce((s, n) => s + Math.min(...roots.map(r => Math.abs(n.midi + k - r))), 0);
-  return [-12, 0, 12].reduce((a, k) => cost(k) < cost(a) ? k : a, 0);
-}
-// slot = which choir cat sings (its sound comes from that cat); at = any other spot (e.g. a cat in the crowd)
-function meow(m, t, len, vol=0.3, slot=-1, at=null){
-  const f = hz(m), g = ctx.createGain(), srcs = [], v = pickVoice(m, slot);
-  // a quick note sings the whole quick meow, a longer one the whole meow (held notes loop its vowel); each lets it ring
-  const mew = v && (len <= SHORT_NOTE && SAMPLES[v.key + '_s'] || (len <= v.dur * hz(v.midi) / f + 0.05 ? v : null));
-  if (mew) len = Math.max(len, mew.buf.duration * hz(v.midi) / f);
-  const tail = mew ? 0.04 : Math.min(0.35, len*0.45); // soft release
-  // legato: if this cat is still singing (or just stopped), it glides into the new note: no fresh "m", the old one crossfades out
-  const prev = slot >= 0 ? voices[slot] : null, legato = !!prev && prev.end > t - 0.08, skip = legato ? 0.04 : 0;
-  g.gain.setValueAtTime(legato ? vol*0.5 : 0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t+(legato ? 0.06 : v ? 0.025 : 0.03)); g.gain.setValueAtTime(vol, t+len-tail); g.gain.exponentialRampToValueAtTime(0.0001, t+len);
-  const from = slot >= 0 ? allBand[slot].getWorldPosition(new THREE.Vector3()).setY(allBand[slot].position.y + 1) : at;
-  if (slot >= 0) { prev?.stop(t, legato ? 0.08 : 0.03); g.connect(catPanner(slot, from)); } else if (from) g.connect(panner(from)).connect(voiceBus); else g.connect(voiceBus);
-  if (v){
-    const rate = f / hz(v.midi), boost = ctx.createGain(); boost.gain.value = 2.5; boost.connect(g);
-    const srcs = [];
-    // play [from, from+span) of the take (buffer seconds) at time `at`, with linear fade-in/out of `fade` s
-    const piece = (at, from, span, fadeIn, fadeOut) => {
-      const s = ctx.createBufferSource(), e = ctx.createGain(), real = span / rate;
-      s.buffer = v.buf; s.playbackRate.value = rate; s.connect(e).connect(boost);
-      e.gain.setValueAtTime(fadeIn ? 0 : 1, at); if (fadeIn) e.gain.linearRampToValueAtTime(1, at + fadeIn);
-      e.gain.setValueAtTime(1, at + real - fadeOut); e.gain.linearRampToValueAtTime(0, at + real);
-      s.start(at, from, span); srcs.push(s); return real;
-    };
-    const A = 0.45, T = 0.4; // share of the take used as the "mee" attack and the "ow" ending
-    const attackReal = v.dur*A / rate, tailReal = v.dur*T / rate;
-    if (mew) { const s = ctx.createBufferSource(); s.buffer = mew.buf; s.playbackRate.value = rate; s.connect(boost); s.start(t, skip*rate); srcs.push(s); } // the whole "m-ee-ow"
-    else {
-      // held note: "mee" attack, then a seamless pitch-cycle loop of the vowel ("eeee") with vibrato, then the real "ow"
-      const X = 0.05, loopAt = t + attackReal - skip - X, tailAt = t + len - tailReal;
-      piece(t, v.offset + skip*rate, v.dur*A - skip*rate, 0, X);
-      const s = ctx.createBufferSource(), e = ctx.createGain(), vib = ctx.createOscillator(), vg = ctx.createGain();
-      s.buffer = v.loop; s.loop = true; s.playbackRate.value = rate;
-      vib.frequency.value = 5.5; vib.connect(vg).connect(s.detune); // vibrato grows in like a singer's, up to ±22 cents
-      vg.gain.setValueAtTime(0, loopAt); vg.gain.linearRampToValueAtTime(22, loopAt + 0.6);
-      e.gain.setValueAtTime(0, loopAt); e.gain.linearRampToValueAtTime(1, loopAt + X);
-      e.gain.linearRampToValueAtTime(1.3, tailAt); e.gain.linearRampToValueAtTime(0, tailAt + X); // swells while held
-      s.connect(e).connect(boost);
-      for (const n of [s, vib]) { n.start(loopAt); n.stop(tailAt + X + 0.02); srcs.push(n); }
-      piece(tailAt, v.offset + v.dur*(1-T), v.dur*T, X, 0.03);
+  VOICE_DEFS.forEach(({name, natural, lo, hi}, i) => {
+    const root = Math.round(natural);
+    for (const delta of [0, -3, 3, -6, 6, -9, 9]){
+      const midi = root + delta;
+      if (midi < lo || midi > hi) continue;
+      fetch(`sounds/tuned/${name}_${midi}.mp3`).then(r => {
+        if (!r.ok) throw Error(r.statusText);
+        return r.arrayBuffer();
+      }).then(b => ctx.decodeAudioData(b)).then(buf => {
+        tuneVoice(buf, VOICE_DEFS[i]);
+        samples[i].push({ midi, buf, ...vowel(buf, midi) });
+      }).catch(err => console.warn('Voice unavailable', name, midi, err));
     }
-    return track(slot, { end: t + len, stop(at, tau = 0.03){ g.gain.cancelScheduledValues(at); g.gain.setTargetAtTime(0.0001, at, tau); srcs.forEach(s => { try { s.stop(at+0.2); } catch {} }); } });
-  } else {
-    const filt = ctx.createBiquadFilter(), lfo = ctx.createOscillator(), lg = ctx.createGain();
-    lfo.frequency.value = 6; lg.gain.value = f*0.015; lfo.connect(lg); srcs.push(lfo);
-    filt.type = 'lowpass'; filt.Q.value = 6; // "m-ee-ow": closed, open, close again at the end
-    filt.frequency.setValueAtTime(400, t); filt.frequency.exponentialRampToValueAtTime(2800, t+0.08);
-    filt.frequency.setValueAtTime(2800, t+len-tail); filt.frequency.exponentialRampToValueAtTime(700, t+len);
-    for (const [type, det] of [['sawtooth',0],['triangle',7]]){
-      const o = ctx.createOscillator(); o.type = type; o.detune.value = det;
-      o.frequency.setValueAtTime(f*0.82, t); o.frequency.exponentialRampToValueAtTime(f*1.02, t+0.07);
-      o.frequency.setValueAtTime(f*1.02, t+len-tail); o.frequency.exponentialRampToValueAtTime(f*0.88, t+len);
-      lg.connect(o.frequency); o.connect(filt); srcs.push(o);
-    }
-    filt.connect(g);
+  });
+}
+
+// Match the waveform on both sides of a long stretch of vowel. Blend the
+// lead-in into the seam once at load time, leaving the attack intact.
+function vowel(buf, midi){
+  const d = buf.getChannelData(0), sr = buf.sampleRate;
+  const start = Math.round(d.length*0.32), center = Math.round(d.length*0.65);
+  const period = Math.round(sr/hz(midi)), fade = period*5;
+  let end = center, best = Infinity;
+  for (let i=center-period; i<=center+period; i++){
+    let error = 0;
+    for (let j=1; j<=fade; j++) error += (d[start-j]-d[i-j])**2;
+    if (error < best) { best = error; end = i; }
   }
-  srcs.forEach(s => { s.start(t); s.stop(t+len+0.05); });
-  return track(slot, { end: t + len, stop(at, tau = 0.03){ g.gain.cancelScheduledValues(at); g.gain.setTargetAtTime(0.0001, at, tau); srcs.forEach(s => { try { s.stop(at+0.2); } catch {} }); } });
+  for (let j=1; j<=fade; j++) d[end-j] += (1-j/fade)*(d[start-j]-d[end-j]);
+  return { loopStart:start/sr, loopEnd:end/sr };
+}
+
+function meow(m, t, len, vol=0.3, slot=-1, at=null){
+  const family = SLOT_VOICE[slot] ?? 0, pool = samples[family];
+  const v = pool.reduce((best, s) => !best || Math.abs(s.midi-m) < Math.abs(best.midi-m) ? s : best, null);
+  const prev = voices[slot], joined = prev && prev.end > t-0.045;
+  prev?.stop(t);
+  const gain = ctx.createGain(), g = gain.gain, cut = ctx.createGain();
+  gain.connect(cut);
+  if (slot >= 0) cut.connect(catPanner(slot, allBand[slot].getWorldPosition(new THREE.Vector3()).setY(allBand[slot].position.y+1)));
+  else if (at) cut.connect(panner(at)).connect(voiceBus);
+  else cut.connect(voiceBus);
+
+  const src = v ? ctx.createBufferSource() : ctx.createOscillator();
+  const variant = Math.random(), end = t+len, release = end-Math.min(0.16, len*0.42);
+  let offset = 0;
+  if (v){
+    src.buffer = v.buf;
+    src.playbackRate.value = hz(m)/hz(v.midi);
+    offset = (joined ? 0.09 : 0.035) + variant*0.018;
+    src.loop = offset + len*src.playbackRate.value > v.buf.duration*0.84;
+    src.loopStart = v.loopStart;
+    src.loopEnd = v.loopEnd;
+  } else {
+    // Quiet, rounded cue while the recording is loading or offline.
+    src.frequency.value = hz(m);
+  }
+  // A small scoop settles on the written pitch. Let the last syllable fall away.
+  const pitch = src.detune;
+  pitch.setValueAtTime(joined ? Math.max(-90, Math.min(90, (prev.m-m)*35)) : -95-variant*65, t);
+  pitch.linearRampToValueAtTime(9, t+0.042);
+  pitch.linearRampToValueAtTime(0, t+0.085);
+  pitch.setValueAtTime(0, release);
+  pitch.linearRampToValueAtTime(-80-variant*65, end);
+  const peak = vol*(v ? 2.3 : 0.22)*(0.94+0.09*variant);
+  g.setValueAtTime(0, t);
+  g.linearRampToValueAtTime(peak, t+0.018);
+  g.linearRampToValueAtTime(peak*0.8, release);
+  g.linearRampToValueAtTime(0, end);
+  src.connect(gain);
+  if (v) src.start(t, offset); else src.start(t);
+  src.stop(end);
+  let vib;
+  if (len > 0.55){
+    vib = ctx.createOscillator();
+    const depth = ctx.createGain();
+    vib.frequency.value = 4.3+variant;
+    depth.gain.setValueAtTime(0, t+0.2);
+    depth.gain.linearRampToValueAtTime(11, Math.min(release, t+0.65));
+    vib.connect(depth).connect(pitch);
+    vib.start(t); vib.stop(end);
+  }
+  const voice = { m, start:t, end, stop(now){
+    if (now >= this.end) return;
+    this.end = Math.min(end, now+0.045);
+    cut.gain.setTargetAtTime(0, now, 0.009);
+    src.stop(this.end); vib?.stop(this.end);
+  }};
+  if (slot >= 0) voices[slot] = voice;
+  return voice;
 }
 function applause(){ // clapping from six spots in the crowd, plus a few cats meowing along, so it surrounds you
   const t = ctx.currentTime, loud = 0.35*Math.sqrt(audCount/100);
@@ -231,6 +227,7 @@ const rig = new THREE.Group(); rig.add(camera); scene.add(rig);
 const HEAD_Y = 1.55; // where your eyes end up: ~0.6 m above the note highway, seated or standing
 let needCalib = 0; // frames to wait before recentring the rig (0 = done)
 function calibrate(){
+  ctrls.forEach(c => c.userData.tracked = false);
   const yaw = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ').y;
   const head = camera.position.clone().applyAxisAngle(THREE.Object3D.DEFAULT_UP, -yaw);
   rig.rotation.y = -yaw; // face the audience
@@ -619,19 +616,22 @@ function showJudge(text, color){
 }
 function startSong(i, song = SONGS[i]){ // i = -1: the tutorial's practice (4 lanes, no doubles, can't fail, not saved)
   initAudio(); lat = ctx.outputLatency || ctx.baseLatency || 0;
-  const p = parseSong(song, i < 0 ? { lanes: 4 } : difficultyFor(i)), t0 = ctx.currentTime + LEAD;
-  clearNotes(); setLayout(i < 0 ? 4 : lanesFor(i));
+  const t0 = ctx.currentTime + LEAD;
+  clearNotes(); lastStroke.length = 0; setLayout(i < 0 ? 4 : lanesFor(i));
+  const p = arrange(parseSong(song, i < 0 ? { lanes: 4 } : difficultyFor(i)), LAY);
   const notes = p.notes.map(n => { const mesh = new THREE.Mesh(noteGeo, noteMats[n.lane]);
     mesh.rotation.x = -Math.PI/2 + 0.35; mesh.visible = false; noteGroup.add(mesh);
     const time = t0 + n.t, hold = n.secs >= HOLD_MIN;
     const tail = hold ? new THREE.Mesh(tailGeo, basic(LANES[n.lane], { transparent:true, opacity:0.55 })) : null;
     if (tail) { tail.visible = false; noteGroup.add(tail); }
     return { ...n, time, end: time + n.secs*0.85, hold, tail, mesh, judged:false }; });
-  S = { idx:i, song, notes, length:p.length, secs:p.secs, segs:p.segs, chords:p.chords, segIdx:1, t0, shift: bestShift(p.notes), nextHat:0, score:0, combo:0, maxCombo:0, perfect:0, good:0, miss:0, meter:METER_START, holds:Array(5).fill(null) };
+  S = { idx:i, song, notes, length:p.length, secs:p.secs, segs:p.segs, chords:p.chords, segIdx:1, t0, nextHat:0, score:0, combo:0, maxCombo:0, perfect:0, good:0, miss:0, meter:METER_START, holds:Array(5).fill(null) };
   state = 'play'; menu.mesh.visible = false; hud.mesh.visible = true; drawHud(); needCalib = 3;
 }
 function clearNotes(){
-  S?.holds.forEach(h => h && h.voice.stop(ctx.currentTime));
+  voices.forEach(v => v.stop(ctx.currentTime));
+  voices.length = 0;
+  ctrls.forEach(c => c.userData.held.clear());
   if (S) S.holds = Array(5).fill(null);
   noteGroup.clear();
 }
@@ -672,20 +672,23 @@ function failSong(){
   S.failed = true; S.stars = 0; state = 'results'; clearNotes(); cheerUntil = 0; showJudge('BOOOO!', '#ff4d4d'); drawResults(); menu.mesh.visible = true;
 }
 // canHold=false: a baton flick without the trigger down plays a hold note as a plain tap
-function press(lane, ctrl, canHold = true){
+function press(lane, ctrl, canHold = true, age = 0){
   if (paused || lane >= LANES.length) return; // e.g. L key on a 4-lane song
   pads[lane].userData.glow = 1;
   if (state === 'tutorial') { tutNext(); return; }
   if (state === 'credits') { toMenu(); return; }
   if (state === 'menu') { pickSong(lane); return; }
   if (state === 'results') { toMenu(); return; }
-  const now = songNow(); let hit = null, bd = 1;
+  const now = songNow() - age; let hit = null, bd = 1;
   for (const n of S.notes){
     if (n.time - now > W_GOOD) break;
     if (n.judged || n.lane !== lane) continue;
     const d = Math.abs(n.time - now); if (d < bd) { bd = d; hit = n; }
   }
+  // A return sweep after a hit should not break the streak.
+  if (ctrl && !hit && (S.holds[lane] || now-lastStroke[lane] < 0.28)) return;
   if (!hit || bd > W_GOOD) { if (state === 'play') { S.combo = 0; lastMissT = perfNow(); showJudge('OOPS', '#ff6b6b'); drawHud(); } return; } // nothing to sing there: combo lost
+  lastStroke[lane] = now;
   sing(hit, bd, lane, ctrl, canHold);
 }
 // a note is hit (by a press on it): score it and let that lane's cat sing it
@@ -696,9 +699,9 @@ function sing(hit, bd, lane, ctrl, canHold){
   S.score += (perfect ? 100 : 50) * mult();
   const hold = hit.hold && canHold;
   if (hit.hold && !hold) hit.tail.visible = false;
-  // legato: a meow lasts its whole note and fades into the next one, so phrases sound sung, not drummed
-  const len = hold ? hit.end - now + 0.1 : Math.min(1.6, Math.max(0.3, hit.secs + 0.12));
-  const voice = meow(hit.midi + S.shift + PITCH_UP, ctx.currentTime, len, LAY[lane] === 2 ? 0.5 : 0.3, LAY[lane]); // the lane's own cat sings; the balcony soloist sings out
+  const len = hold ? Math.max(0.2, hit.end-now+0.06) : hit.tapLength;
+  const slot = LAY[lane], strength = ctrl ? ctrl.userData.strength ?? 1 : 1;
+  const voice = meow(hit.midi, ctx.currentTime, len, (slot === 2 ? 0.42 : 0.3)*strength*hit.accent, slot);
   if (hold) { hit.holding = true; hit.tail.material.opacity = 0.95; S.holds[lane] = { n:hit, voice, ctrl }; ctrl?.userData.held.add(lane); }
   band[lane].userData.singT = perfNow(); bursts[lane].userData.t = perfNow();
   for (let k=0; k<10; k++) spark(pads[lane].getWorldPosition(TIP), LANES[lane]);
@@ -710,7 +713,7 @@ function sing(hit, bd, lane, ctrl, canHold){
 // hold notes: keep the button down until the tail ends; letting go early cuts the meow and the sustain points
 function release(lane){ if (state === 'play' && S.holds[lane]) finishHold(lane, songNow() >= S.holds[lane].n.end - W_GOOD); }
 function finishHold(lane, ok){
-  const { n, voice } = S.holds[lane]; S.holds[lane] = null; n.holding = false; n.tail.visible = false;
+  const { n, voice, ctrl } = S.holds[lane]; ctrl?.userData.held.delete(lane); S.holds[lane] = null; n.holding = false; n.tail.visible = false;
   const frac = Math.min(1, Math.max(0, (songNow() - n.time)/(n.end - n.time)));
   S.score += Math.round(frac*50*n.dur) * mult();
   if (ok) showJudge('HOLD!', '#4dd8ff'); else { voice.stop(ctx.currentTime); showJudge('DROP', '#ff9db5'); }
@@ -758,8 +761,12 @@ function trigger(c){
 }
 const ctrls = [0, 1].map(i => {
   const c = renderer.xr.getController(i);
-  c.addEventListener('connected', e => { c.userData.src = e.data; });
-  c.addEventListener('disconnected', () => c.userData.src = null);
+  c.addEventListener('connected', e => { c.userData.src = e.data; c.userData.tracked = false; });
+  c.addEventListener('disconnected', () => {
+    const u = c.userData;
+    u.src = null; u.triggerDown = false;
+    u.held.forEach(release); u.held.clear();
+  });
   c.userData.held = new Set(); // lanes whose long note this baton is holding
   c.addEventListener('selectstart', () => { c.userData.triggerDown = true; trigger(c); });
   c.addEventListener('selectend', () => { c.userData.triggerDown = false; c.userData.held.forEach(release); c.userData.held.clear(); });
@@ -769,7 +776,7 @@ const ctrls = [0, 1].map(i => {
   c.userData.tip = add(SPH, basic(0xffffff), 0, 0, -0.3, c); c.userData.tip.scale.setScalar(0.015);
   const paw = makePaw(THREE); c.add(paw); // white-gloved cat paw holding the baton
   c.userData.beans = paw.userData.beans; c.userData.beanT = -9; c.userData.beanColor = new THREE.Color();
-  c.userData.prevTip = new THREE.Vector3(); c.userData.vy = 0; c.userData.flickT = -9; c.userData.prevLoc = new THREE.Vector3(0, 9, 0); c.userData.strikeT = -9;
+  c.userData.flickT = -9; c.userData.prevLoc = new THREE.Vector3(0, 9, 0); c.userData.strikeT = -9;
   rig.add(c);
   c.userData.cursor = add(new THREE.RingGeometry(0.06, 0.09, 24).rotateX(-Math.PI/2), basic(0xffffff, { transparent:true, opacity:0.8, side:THREE.DoubleSide }), 0, HY+0.05, HIT_Z);
   return c;
@@ -783,7 +790,6 @@ hwy.updateMatrixWorld(true); const HWY_INV = hwyIn.matrixWorld.clone().invert();
 
 // ---------- loop ----------
 const M = new THREE.Matrix4(), base = new THREE.Matrix4(), V = new THREE.Vector3(), RZ = new THREE.Matrix4(), TIP = new THREE.Vector3(), TMP_C = new THREE.Color();
-const FLICK_VY = 0.6;      // m/s upward baton speed that counts as a conducting stroke
 const STRIKE_Z = 0.25;     // m either side of the hit line where a sweep counts
 const LOC = new THREE.Vector3(), GOLD = new THREE.Color('#ffd27a'), FIRE = ['#ff3d00', '#ff9100', '#ffd54f'].map(c => new THREE.Color(c));
 const laneAt = x => LANE_X.findIndex(lx => Math.abs(x - lx) < 0.16); // which circle a highway x is over, or -1
@@ -794,23 +800,22 @@ function maestro(c, time, dt){
   const down = PAUSE_BUTTONS.some(i => gp.buttons[i]?.pressed);
   if (down && !u.btnDown) state === 'play' ? pause(!paused) : null;
   u.btnDown = down;
-  u.tip.getWorldPosition(TIP);
-  u.vy = 0.3*u.vy + 0.7*(TIP.y - u.prevTip.y)/Math.max(dt, 1e-3); u.prevTip.copy(TIP);
-  u.tip.scale.setScalar((u.triggerDown ? 0.03 : 0.015) + 0.03*Math.max(0, 1 - (time - u.flickT)/0.25)); // tip flashes on every stroke
-  // the beat: the baton tip passing through a circle, up or down, sings that lane's note, so you conduct in one flowing wave
-  const loc = LOC.copy(TIP).applyMatrix4(HWY_INV), was = u.prevLoc, PAD_Y = HY + 0.03;
-  if ((was.y < PAD_Y) !== (loc.y < PAD_Y) && Math.abs(loc.z - HIT_Z) < STRIKE_Z && time - u.strikeT > 0.1) {
-    const lane = laneAt(loc.x);
-    if (lane >= 0) { u.strikeT = time; gp.hapticActuators?.[0]?.pulse?.(0.3, 15);
-      if (!paused && (state === 'play' || state === 'tutorial')) press(lane, c, !!u.triggerDown); } // trigger held = keep singing a long note
+  if (!c.visible) { u.tracked = false; return; }
+  const loc = u.tip.getWorldPosition(LOC).applyMatrix4(HWY_INV), was = u.prevLoc, plane = HY+0.03;
+  const dy = loc.y-was.y;
+  // Intersect the swept tip with the pad plane, even when the frame ends outside
+  // the circle. Ignore the first pose after tracking or recentering.
+  if (u.tracked && dt > 0 && dt < 0.1 && !paused && (state === 'play' || state === 'tutorial')
+      && (was.y < plane) !== (loc.y < plane) && time-u.strikeT > 0.1){
+    const f = (plane-was.y)/dy, lane = laneAt(was.x + f*(loc.x-was.x));
+    if (lane >= 0 && Math.abs(was.z + f*(loc.z-was.z) - HIT_Z) < STRIKE_Z){
+      u.strikeT = u.flickT = time;
+      u.strength = 0.82 + Math.min(0.32, Math.abs(dy)/dt*0.16);
+      press(lane, c, !!u.triggerDown, dt*(1-f));
+    }
   }
-  was.copy(loc);
-  if (state !== 'play' || paused) return;
-  // an upward stroke flashes the tip and buzzes: feel for the beat (notes are sung by trigger + aim)
-  if (u.vy > FLICK_VY && time - u.flickT > 0.18){
-    u.flickT = time;
-    gp.hapticActuators?.[0]?.pulse?.(0.25, 20);
-  }
+  was.copy(loc); u.tracked = true;
+  u.tip.scale.setScalar((u.triggerDown ? 0.03 : 0.015) + 0.03*Math.max(0, 1-(time-u.flickT)/0.25));
 }
 function tick(){
   const time = perfNow(), dt = Math.min(0.1, time - lastTime); lastTime = time;
@@ -818,7 +823,7 @@ function tick(){
   if (renderer.xr.isPresenting && needCalib > 0 && --needCalib === 0) calibrate();
   ctrls.forEach(c => { maestro(c, time, dt);
     const u = c.userData, holding = state === 'play' && S.holds.some(h => h?.ctrl === c), k = state === 'play' ? Math.min(S.combo, 40)/40 : 0;
-    if (holding) u.baton.material.emissive.setRGB(1, 0.35 + 0.3*Math.random(), 0.05); // on fire while holding a long note
+    if (holding) u.baton.material.emissive.setRGB(1, 0.5 + 0.15*Math.sin(time*12), 0.05); // on fire while holding a long note
     else u.baton.material.emissive.setRGB(1, 0.8, 0.3).multiplyScalar(k*(0.6 + 0.4*Math.sin(time*10)) + (u.triggerDown ? 0.25 : 0)); // gold hype with the combo
     if (u.src && k > 0.5 && Math.random() < k - 0.4) spark(u.tip.getWorldPosition(TIP), GOLD);
     c.userData.beans.emissive.copy(c.userData.beanColor).multiplyScalar(0.9*Math.max(0, 1 - (time - c.userData.beanT)/0.4)); });
@@ -885,11 +890,15 @@ function tick(){
   follow.material.opacity += ((singer >= 0 ? 0.14 : 0) - follow.material.opacity)*0.1;
   const sweep = holding ? 2.5 : 0.6; // light show speeds up and brightens while you hold a note
   beams.forEach((b, i) => { b.rotation.z = Math.sin(time*sweep + i)*0.45; b.rotation.x = Math.cos(time*sweep*0.7 + i*2)*0.3; b.material.opacity = holding ? 0.25 : 0.1; });
-  band.forEach(c => { const u = c.userData, k = Math.max(0, 1 - (time - u.singT)/0.4);
-    u.mouth.scale.y = 0.01 + 0.07*k; u.head.rotation.x = -0.25*k;
-    c.position.y = u.baseY + Math.abs(Math.cos(beatPos*Math.PI))*0.03 + 0.06*k; u.spot.intensity = 30 + 70*k; });
+  band.forEach((c, i) => {
+    const u = c.userData, voice = voices[LAY[i]];
+    const age = voice ? songNow()-voice.start : -1;
+    const k = age < 0 ? 0 : Math.max(0, Math.min(1, age/0.055, (voice.end-songNow())/0.13));
+    const lift = k*(0.82 + 0.18*Math.cos(age*12));
+    u.mouth.scale.y = 0.01 + 0.07*lift; u.head.rotation.x = -0.25*lift;
+    c.position.y = u.baseY + Math.abs(Math.cos(beatPos*Math.PI))*0.03 + 0.06*lift; u.spot.intensity = 30 + 70*k; });
   arms.forEach((a, s) => a.rotation.x = 0.2 + 0.8*Math.pow(1 - ((beatPos + s*0.5) % 1 + 1) % 1, 3));
-  pads.forEach((p, i) => { p.userData.glow *= 0.85; p.material.color.copy(LANES[i]).multiplyScalar(0.45 + 0.55*p.userData.glow); p.scale.setScalar(1 + 0.3*p.userData.glow); });
+  pads.forEach((p, i) => { p.userData.glow *= Math.exp(-9*dt); p.material.color.copy(LANES[i]).multiplyScalar(0.45 + 0.55*p.userData.glow); p.scale.setScalar(1 + 0.3*p.userData.glow); });
   bursts.forEach(b => { const k = (time - b.userData.t)/0.35; b.visible = k < 1; if (k < 1) { b.scale.setScalar(1 + k*1.5); b.material.opacity = 1 - k; } });
   const jk = time - judgeT; judge.mesh.material.opacity = Math.max(0, 1 - jk/0.7); judge.mesh.position.y = HIT_Y + 0.3 + jk*0.1;
 
