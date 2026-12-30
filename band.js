@@ -1,12 +1,15 @@
+import { makePiano } from './piano.js?v=40';
 // The backing band: synthesised instruments (Web Audio, no samples) playing each song's chord chart in the
 // style of the venue. Called once per pulse by the game's scheduler, a little ahead of time.
-//   Alley: acoustic guitar + finger snaps · Rooftop: ukulele, marimba, shaker · Jazz Club: walking bass, brushes,
+//   Alley: piano + finger snaps · Rooftop: piano, marimba, shaker · Jazz Club: walking bass, brushes,
 //   piano comping · Opera House: strings, harp, timpani · Stadium: drums, electric bass, synth strings, crash
 export function makeBand(ctx, out, noise, place){
   const bus = ctx.createGain(); bus.gain.value = 0.5; bus.connect(out); // under the choir
   // where each instrument sits on stage (sound comes from there)
   const at = {}; for (const [k, x, y, z] of [['drums', 0, 0.8, 2.6], ['bass', -3.4, 1, 1.2], ['chords', 3.4, 1, 1.2], ['stringsL', -5, 2.5, -1], ['stringsR', 5, 2.5, -1], ['harp', -4.2, 1.2, -0.5]])
     { at[k] = place(x, y, z); at[k].connect(bus); }
+  const bench=place(-1.5,.84,-1.4); bench.connect(bus);
+  const piano=makePiano(ctx,bench,noise);
   const hz = m => 440 * 2 ** ((m - 69)/12);
   const env = (g, t, peak, attack, decay, sustain = 0.0001, hold = 0) => {
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(peak, t + attack);
@@ -15,11 +18,6 @@ export function makeBand(ctx, out, noise, place){
   const noiseHit = (t, dur, type, f, q, peak, dest, attack = 0.002) => { const s = ctx.createBufferSource(), fl = ctx.createBiquadFilter(), g = ctx.createGain();
     s.buffer = noise; fl.type = type; fl.frequency.value = f; fl.Q.value = q; env(g, t, peak, attack, dur); s.connect(fl).connect(g).connect(dest); s.start(t, Math.random()*1.5); s.stop(t + attack + dur + 0.05); };
   // ---- instruments ----
-  const pluck = (t, m, dur, vel, dest, bright = 2600) => { const f = ctx.createBiquadFilter(), g = ctx.createGain(); f.type = 'lowpass'; f.Q.value = 1;
-    f.frequency.setValueAtTime(bright, t); f.frequency.exponentialRampToValueAtTime(300, t + dur); env(g, t, vel, 0.004, dur);
-    osc('sawtooth', hz(m), t, dur, f); osc('triangle', hz(m), t, dur, f, 5); f.connect(g).connect(dest); };
-  const keys = (t, m, dur, vel, dest) => { const g = ctx.createGain(); env(g, t, vel, 0.006, dur, vel*0.15); g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.3);
-    osc('triangle', hz(m), t, dur + 0.3, g); osc('sine', hz(m)*2, t, dur + 0.3, g); g.connect(dest); };
   const pad = (t, m, dur, vel, dest) => { const f = ctx.createBiquadFilter(), g = ctx.createGain(); f.type = 'lowpass'; f.frequency.value = 1400;
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vel, t + Math.min(0.35, dur*0.4)); g.gain.setValueAtTime(vel, t + dur*0.8); g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.35);
     osc('sawtooth', hz(m), t, dur + 0.35, f, -7); osc('sawtooth', hz(m), t, dur + 0.35, f, 7); f.connect(g).connect(dest); };
@@ -44,24 +42,20 @@ export function makeBand(ctx, out, noise, place){
   const near = (pc, lo) => lo + ((pc - lo) % 12 + 12) % 12;            // the chord tone just above `lo`
   const voicing = (c, lo) => c.tones.map(pc => near(pc, lo)).sort((a, b) => a - b);
   const root = (c, lo = 36) => near(c.root, lo);
-  const strum = (t, c, vel, dest, lo, bright, dur, up = false) => voicing(c, lo).concat(near(c.root, lo + 12))
-    .forEach((m, i, a) => pluck(t + (up ? a.length - 1 - i : i)*0.012, m, dur, vel, dest, bright));
   let walk = 0;
   // ---- one pulse of the band. ev: { t, len (s), p, P (pulses per bar), chord, nextChord, bar (s), section, half } ----
   function play(venue, ev){
+    piano.play(venue,ev);
     const { t, len, p, P, chord: c, section } = ev, down = p === 0, half = len >= 0.3, back = P % 2 ? p > 0 : p % 2 === 1;
     const tt = t + len/2; // the half-pulse ("and")
     if (venue === 0){ // The Alley
       if (back) snap(t);
       if (!c) return;
-      strum(t, c, down ? 0.11 : 0.08, at.chords, 52, 2400, Math.min(1.2, len*1.6));
-      if (half) strum(tt, c, 0.05, at.chords, 52, 1800, len*0.8, true);
-      if (down) bassNote(t, root(c, 40), ev.bar*0.6, 0.3, at.bass);
+      if (down) bassNote(t, root(c, 40), ev.bar*0.6, 0.17, at.bass);
     } else if (venue === 1){ // The Rooftop
       shaker(t, down ? 0.09 : 0.06); if (half) shaker(tt, 0.05);
       if (!c) return;
-      strum(t, c, down ? 0.09 : 0.07, at.chords, 60, 3200, Math.min(0.6, len));
-      const arp = voicing(c, 67); bell(t, arp[(ev.beat | 0) % arp.length], 0.12, at.harp); if (half) bell(tt, arp[((ev.beat | 0) + 1) % arp.length] + 12, 0.08, at.harp);
+      const arp = voicing(c, 67); bell(t, arp[(ev.beat | 0) % arp.length], 0.065, at.harp); if (half) bell(tt, arp[((ev.beat | 0) + 1) % arp.length] + 12, 0.045, at.harp);
       if (down || (P % 2 === 0 && p === P/2)) bassNote(t, root(c, 40), len*1.8, 0.3, at.bass);
     } else if (venue === 2){ // The Jazz Club
       brush(t, back ? 0.13 : 0.08); ride(t); if (half) ride(tt + len*0.08); // a little swing on the "and"
@@ -70,12 +64,11 @@ export function makeBand(ctx, out, noise, place){
       const n = c.tones.length, target = ev.nextChord ? root(ev.nextChord, 36) : root(c, 36);
       const step = down ? root(c, 36) : p === P - 1 ? target - 1 : near(c.tones[(walk++ % (n - 1)) + 1], 38);
       bassNote(t, step, len*0.95, 0.4, at.bass, 'triangle', 700);
-      if (back || (P === 1)) voicing(c, 57).concat(near((c.root + 10) % 12, 57)).forEach(m => keys(t + len*0.08, m, len*0.6, 0.05, at.chords)); // comping with a 7th
     } else if (venue === 3){ // The Opera House
       if (section && c) for (let k=0; k<6; k++) timpani(t + k*0.07, root(c, 40), 0.15 + k*0.05); // a timpani roll opens each section
       if (!c) return;
       if (down) { voicing(c, 55).forEach((m, i) => pad(t, m, ev.bar, 0.035, i % 2 ? at.stringsR : at.stringsL)); bassNote(t, root(c, 36), ev.bar, 0.28, at.bass, 'sawtooth', 450); }
-      const arp = voicing(c, 60).concat(voicing(c, 72)); harp(t, arp[(p*2) % arp.length], 0.1, at.harp); if (half) harp(tt, arp[(p*2 + 1) % arp.length], 0.08, at.harp);
+      const arp = voicing(c, 60).concat(voicing(c, 72)); harp(t, arp[(p*2) % arp.length], 0.1, at.harp); if (half) harp(tt, arp[(p*2 + 1) % arp.length], 0.045, at.harp);
     } else { // The Stadium
       if (section) crash(t);
       if (down || (P % 2 === 0 && p === P/2)) kick(t); if (back) snare(t);
@@ -85,5 +78,5 @@ export function makeBand(ctx, out, noise, place){
       if (down) voicing(c, 60).forEach((m, i) => pad(t, m, ev.bar, 0.03, i % 2 ? at.stringsR : at.stringsL));
     }
   }
-  return { play };
+  return { play, events:piano.events, reset(){ piano.reset(); walk=0; } };
 }
