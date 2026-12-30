@@ -115,7 +115,9 @@ export function renderPhrase(ctx,notes,voice=castFor(notes[0])){
 // Optional dry, mono performances, keyed by exact score title. Time zero is
 // the first beat, including written rests. Register a same-origin URL here.
 // A short take covers whole phrases only, with synthesis for the remainder.
-export const performances = new Map();
+export const performances = new Map([
+  ['Twinkle Twinkle','sounds/kitty-twinkle.wav']
+]);
 
 export function createSinger(ctx,notes,output,title){
   let take=null, closed=false;
@@ -135,7 +137,9 @@ export function createSinger(ctx,notes,output,title){
   }
   function prepare(n){
     const group=groups.get(n.harmony ? n : n.phrase);
-    if (!group.buf){
+    // A note may enter view before the download completes. Use the take
+    // if it arrives before contact, without changing voices mid-phrase.
+    if (!group.buf || (!group.source && !group.recorded && !n.harmony && take)){
       const last=group.notes.at(-1);
       group.recorded=!n.harmony && !!take && take.duration>=last.t+last.secs;
       group.buf=group.recorded ? take : renderPhrase(ctx,group.notes);
@@ -164,7 +168,7 @@ export function createSinger(ctx,notes,output,title){
     const g=ctx.createGain(), gain=g.gain;
     gain.value=0;
     group.source.connect(g).connect(output(slot));
-    const peak=(n.harmony ? 0.36 : 0.72)*strength;
+    const peak=(n.harmony ? 0.36 : group.recorded ? 1 : 0.72)*strength;
     const fade=Math.min(0.022,(limit-when)*0.25);
     const prev=group.last;
     if(prev && prev.end>=when-0.001 && !prev.cut){

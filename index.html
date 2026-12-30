@@ -28,7 +28,7 @@ import { SONGS, TIERS, STARS_TO_UNLOCK, parseSong, timeAt, beatAt, spbAt, lanesF
 import { buildVenues } from './venues.js?v=12';
 import { makePaw } from './paw.js?v=12';
 import { makeBand } from './band.js?v=13';
-const BUILD = 'v38'; // shown in the credits so you can tell a reload picked up the latest version; bump with songs.js?v=
+const BUILD = 'v39'; // shown in the credits so you can tell a reload picked up the latest version; bump with songs.js?v=
 
 
 // ---------- career progress (best stars/score per song, kept in this browser) ----------
@@ -98,7 +98,7 @@ function boom(at){ // firework: a low thump and a crackle, from where it burst
     s.connect(fl).connect(g).connect(p); s.start(t + delay, Math.random()); s.stop(t + delay + dur + 0.05); }
 }
 import { arrange } from './choir.js?v=38';
-import { createSinger } from './singer.js?v=38';
+import { createSinger } from './singer.js?v=39';
 const voices = [], catPanners = [];
 function singerOutput(slot){
   if (!catPanners[slot]){
