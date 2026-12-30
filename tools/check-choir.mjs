@@ -1,4 +1,5 @@
-﻿import assert from 'node:assert/strict';
+﻿import { expression, transition, cast } from '../singer.js';
+import assert from 'node:assert/strict';
 import { SONGS, PRACTICE, parseSong, difficultyFor, lanesFor } from '../songs.js';
 import { arrange, SLOT_VOICE, VOICE_DEFS } from '../choir.js';
 
@@ -9,6 +10,22 @@ for (const [i,song] of [...SONGS,PRACTICE].entries()){
   const layout = practice || lanesFor(i)===4 ? [0,1,3,4] : [0,1,2,3,4];
   const {notes,chords,shift} = arrange(score,layout);
   let outside = 0;
+  const breaths = new Map();
+  for(const note of notes.filter(n=>!n.harmony)){
+    if(!breaths.has(note.phrase)) breaths.set(note.phrase,[]);
+    breaths.get(note.phrase).push(note);
+  }
+  for(const phrase of breaths.values()) phrase.forEach((n,k)=>{
+    for(const voice of cast){
+      const center=expression(phrase,k,n.t+n.secs/2,voice);
+      assert.ok(Math.abs(center.midi-(n.midi-12))<0.16);
+      if(!k) continue;
+      const left=expression(phrase,k-1,n.t,voice), right=expression(phrase,k,n.t,voice);
+      assert.ok(Math.abs(left.midi-right.midi)<0.001);
+      assert.ok(left.weight>0 && right.weight>0);
+      assert.ok(transition(phrase[k-1],n).span<n.secs/2);
+    }
+  });
   assert.equal(notes.length,score.notes.length);
   notes.forEach((n,j)=>{
     const src = score.notes[j], v = VOICE_DEFS[SLOT_VOICE[layout[n.lane]]];
