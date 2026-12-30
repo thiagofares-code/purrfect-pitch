@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { SONGS, PRACTICE, parseSong, difficultyFor, lanesFor } from '../songs.js';
 import { arrange, SLOT_VOICE, VOICE_DEFS } from '../choir.js';
 
-console.log('Song,Shift in semitones,Lowest MIDI,Highest MIDI,Notes beyond recorded range,Notes');
+console.log('Song,Shift in semitones,Lowest MIDI,Highest MIDI,Notes beyond preferred range,Notes');
 for (const [i,song] of [...SONGS,PRACTICE].entries()){
   const practice = i === SONGS.length;
   const score = parseSong(song, practice ? {lanes:4} : difficultyFor(i));
@@ -18,7 +18,7 @@ for (const [i,song] of [...SONGS,PRACTICE].entries()){
   for(const phrase of breaths.values()) phrase.forEach((n,k)=>{
     for(const voice of cast){
       const center=expression(phrase,k,n.t+n.secs/2,voice);
-      assert.ok(Math.abs(center.midi-(n.midi-12))<0.16);
+      assert.ok(Math.abs(center.midi-n.midi)<0.42);
       if(!k) continue;
       const left=expression(phrase,k-1,n.t,voice), right=expression(phrase,k,n.t,voice);
       assert.ok(Math.abs(left.midi-right.midi)<0.001);

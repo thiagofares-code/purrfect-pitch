@@ -1,109 +1,110 @@
-// Original source-filter voice. Render one breath at a time, independent of
-// lane changes. The audio clock gates the result on real baton contacts.
-// Stable character settings, independent of the lane and target pitch.
-// One singer owns a whole phrase. Timbre changes at breaths, never mid-vowel.
+import { vowels } from './vowels.js?v=40';
+
+// Keep a singer's timbre through a breath, even when the baton changes pads.
 export const cast = [
-  {name:'Tabby', tract:0.94, tilt:1.28, breath:0.017, vibrato:4.75, depth:0.10, nasal:0.16},
-  {name:'Kitten',tract:1.10, tilt:0.96, breath:0.011, vibrato:5.35, depth:0.13, nasal:0.30},
-  {name:'Kitty', tract:1.01, tilt:1.1, breath:0.022, vibrato:5.05, depth:0.115, nasal:0.20},
+  {name:'Tabby', tilt:0.18, vibrato:4.75, depth:0.14},
+  {name:'Kitten', tilt:-0.06, vibrato:5.35, depth:0.18},
+  {name:'Kitty', tilt:0, vibrato:5.05, depth:0.16},
 ];
 export function castFor(note){
-  if(note.harmony || note.center<74) return cast[0];
-  return note.center>80 ? cast[1] : cast[2];
+  if(note.harmony || note.center<70) return cast[0];
+  return note.center>78 ? cast[1] : cast[2];
 }
+const SR=24000, TAU=2*Math.PI;
+const clamp=x=>Math.max(0,Math.min(1,x));
+const ease=x=>{x=clamp(x);return x*x*(3-2*x);};
+const mix=(a,b,k)=>a+(b-a)*k;
 
-const SR = 24000, TAU = 2*Math.PI;
-const clamp = x => Math.max(0,Math.min(1,x));
-const ease = x => { x=clamp(x); return x*x*(3-2*x); };
-const mix = (a,b,k) => a+(b-a)*k;
-const pitchHz = m => 440*2**((m-69)/12);
-
-// All settings below are performance choices, in seconds and semitones.
-// Cross a note boundary on one continuous pitch curve. Keep most of each
-// note stable even when the score accelerates.
 export function transition(a,b){
-  const delta = b.midi-a.midi, distance = Math.abs(delta);
-  const span = Math.min(a.secs*0.36,b.secs*0.38,
-    distance===0 ? 0.098 : 0.057+0.012*distance+(delta<0 ? 0.012 : 0));
-  return {delta,span,early:span*(delta<0 ? 0.48 : 0.38)};
+  const delta=b.midi-a.midi, distance=Math.abs(delta);
+  const span=Math.min(a.secs*.42,b.secs*.4, .083+.009*distance+(delta<0 ? .018:0));
+  return {delta,span,early:span*(delta<0 ? .49:.4)};
 }
 
+// Spend a short, nearly constant amount of time on the M and the rounded
+// release. Longer notes extend the vowel between them, not the consonants.
+export function syllable(age,d){
+  const edge=Math.min(.162,d*.32);
+  if(age<edge) return .32*clamp(age/edge);
+  if(d-age<edge) return 1-.32*clamp((d-age)/edge);
+  return .32+.36*(age-edge)/(d-2*edge);
+}
 export function expression(notes,i,time,voice=castFor(notes[0])){
-  const n=notes[i], age=time-n.t, left=n.secs-age;
-  const prev=notes[i-1], next=notes[i+1];
-  let m=n.midi, closure=0, weight=1, rounded=0;
-  if (!prev){
-    const open=ease(age/Math.min(0.1,n.secs*0.37));
-    m-=0.68*(1-open);
-    closure=1-open;
-    weight*=ease(age/0.032);
+  const n=notes[i], age=time-n.t, left=n.secs-age, prev=notes[i-1], next=notes[i+1];
+  const progress=syllable(age,n.secs);
+  const u=progress+.046*Math.sin(n.t*7)*Math.sin(Math.PI*progress);
+  let m=n.midi,weight=1;
+  if(!prev){
+    m-=1.92*(1-ease(age/Math.min(.105,n.secs*.4)));
+    weight*=ease(age/Math.min(.029,n.secs*.2));
   }
-  if (!next){
-    rounded=ease(1-left/Math.min(0.23,n.secs*0.44));
-    m-=0.56*rounded**2;
-    weight*=ease(left/Math.min(0.115,n.secs*0.36));
+  if(!next){
+    m-=1.35*ease(1-left/Math.min(.12,n.secs*.29));
+    weight*=ease(left/Math.min(.19,n.secs*.4));
   }
-  const pair=prev && age < n.secs*0.5 ? [prev,n] : next && left<=n.secs*0.5 ? [n,next] : null;
-  if (pair){
-    const [a,b]=pair, {delta,span,early}=transition(a,b);
-    const k=clamp((time-b.t+early)/span);
-    const dip=Math.sin(Math.PI*k)**2;
-    m=mix(a.midi,b.midi,ease(k));
-    if (delta===0){ closure=dip; weight*=1-0.46*dip; m-=0.14*dip; }
-    else weight*=1-Math.min(0.36,Math.abs(delta)*0.045)*dip;
+  const a=age<n.secs/2 ? prev : n, b=age<n.secs/2 ? n : next;
+  if(a && b){
+    const {delta,span,early}=transition(a,b);
+    const k=clamp((time-b.t+early)/span), dip=Math.sin(Math.PI*k)**2;
+    m=mix(a.midi,b.midi,ease(k))-(delta===0 ? .54:.18)*dip;
+    weight*=1-(delta===0 ? .2:.09)*dip;
   }
-  // One register for the full arrangement, including harmonies.
   const elapsed=time-notes[0].t;
-  const vibrato=ease((age-0.19)/0.32)*ease(left/0.13);
-  m+=voice.depth*vibrato*Math.sin(TAU*(voice.vibrato*elapsed+0.045*Math.sin(8*elapsed)));
-  m+=0.023*Math.sin(17*elapsed)+0.012*Math.sin(41*elapsed);
-  const open=(1-closure)*(0.75+0.20*Math.sin(Math.PI*clamp(age/n.secs)));
-  weight*=0.90+0.085*Math.sin(Math.PI*clamp(age/n.secs))+0.025*Math.sin(11*elapsed);
-  return {midi:m-12,closure,open,rounded,weight};
+  const vibrato=ease((age-.18)/.35)*ease(left/.14);
+  m+=voice.depth*vibrato*Math.sin(TAU*(voice.vibrato*elapsed+.055*Math.sin(8*elapsed)));
+  m+=.043*Math.sin(17*elapsed)+.024*Math.sin(41*elapsed);
+  m+=.18*Math.sin(TAU*(u-.35))*Math.sin(Math.PI*u)**2;
+  const open=Math.sin(Math.PI*u)**2;
+  weight*=.78+.205*open+.025*Math.sin(11*elapsed);
+  return {midi:m,open,weight,u};
 }
 
-// Harmonic glottal source through a moving nasal / i / a / u envelope.
-// Normalize energy as the harmonics cross resonances. Never reset phase
-// at a pitch boundary. Interpolate the spectrum between control frames.
+// These profiles contain normalized harmonic shapes and local bends. No sampled
+// pitches, backing track or lyrics. Phase runs continuously between hits.
 export function renderPhrase(ctx,notes,voice=castFor(notes[0])){
-  const first=notes[0].t, last=notes.at(-1);
-  const length=Math.ceil((last.t+last.secs-first)*SR);
-  const buf=ctx.createBuffer(1,length,SR), out=buf.getChannelData(0);
-  const step=48, count=22, amps=new Float64Array(count), target=new Float64Array(count);
-  let phase=0, index=0, pitch=0, seed=173, air=0;
+  const first=notes[0].t,last=notes.at(-1),length=Math.ceil((last.t+last.secs-first)*SR);
+  const buf=ctx.createBuffer(1,length,SR),out=buf.getChannelData(0);
+  const profiles=notes.map(n=>{
+    const v=(n.index??Math.round(n.t*37))+(n.phrase||0)*3;
+    return vowels[n.secs>.72 ? [10,11][v%2] : [1,5,3,2,5,1,7,3,8][v%9]];
+  });
+  const step=48,count=12,amps=new Float32Array(2*count),target=new Float32Array(2*count);
+  const tilt=Array.from({length:count},(_,i)=>(i+1)**(-voice.tilt));
+  let phase=0,index=0,pitch=0;
   for(let p=0;p<length;p+=step){
-    const size=Math.min(step,length-p), time=first+(p+size)/SR;
+    const size=Math.min(step,length-p),time=first+(p+size)/SR;
     while(index+1<notes.length && time>=notes[index+1].t) index++;
-    const {midi,closure,open,rounded,weight}=expression(notes,index,time,voice);
-    const f=pitchHz(midi);
+    const {midi,weight,u}=expression(notes,index,time,voice);
+    const profile=profiles[index], at=u*(profile.length-1), lo=Math.floor(at),hi=Math.ceil(at);
+    const nasal=ease(Math.min(u,1-u)/.075);
+    const value=j=>mix(profile[lo][j],profile[hi][j],at-lo)*.01;
+    const bend=value(25)*nasal - (.45+.27*Math.cos(notes[index].t*5))*(1-nasal);
+    const f=440*2**((midi+bend*.91-69)/12);
     if(!pitch) pitch=f;
-    const f1=mix(320+500*open,410,rounded);
-    const f2=mix(2600-990*open,990,rounded);
-    const resonance=(x,center,width)=>1/(1+((x-center)/width)**2);
     let power=0;
     for(let j=0;j<count;j++){
-      const h=j+1, x=h*f/voice.tract;
-      const oral=0.24+1.65*resonance(x,f1,170)+0.96*resonance(x,f2,235)+0.46*resonance(x,3100,320);
-      const nasal=0.08+1.2*resonance(x,310,120)+0.33*resonance(x,1280,180);
-      const a=mix(oral,nasal,closure+(1-closure)*voice.nasal)/(h**voice.tilt)*(1-ease((x-4500)/1800));
-      target[j]=a;
-      power+=a*a;
+      const hz=(j+1)*f;
+      const gain=tilt[j]*(1-.22*ease((f-620)/250)*Math.min(1,j))*(1-ease((hz-5500)/4400));
+      const a=mix(j===0?1:0,value(j),nasal)*gain;
+      const b=value(j+count)*nasal*gain;
+      target[j]=a; target[j+count]=b;
+      power+=a*a+b*b;
     }
-    const level=weight*0.38/Math.sqrt(power);
-    for(let j=0;j<count;j++) target[j]*=level;
+    const sustain=1-.25*ease((u-.48)/.48);
+    const level=weight*.34*value(24)*sustain/Math.sqrt(Math.max(.4,power));
+    for(let j=0;j<2*count;j++) target[j]*=level;
     for(let k=0;k<size;k++){
-      const u=(k+1)/size;
-      phase+=TAU*mix(pitch,f,u)/SR;
+      const t=(k+1)/size;
+      phase+=TAU*mix(pitch,f,t)/SR;
       if(phase>TAU) phase-=TAU;
       const c=2*Math.cos(phase);
-      let a=0,b=Math.sin(phase),y=0;
+      let a=0,b=Math.sin(phase),d=1,e=c*.5,y=0;
       for(let j=0;j<count;j++){
-        y+=b*mix(amps[j],target[j],u);
-        const next=c*b-a; a=b; b=next;
+        y+=e*mix(amps[j],target[j],t)-b*mix(amps[j+count],target[j+count],t);
+        const next=c*b-a, nextCos=c*e-d;
+        a=b; b=next; d=e; e=nextCos;
       }
-      seed=(Math.imul(seed,1664525)+1013904223)>>>0;
-      air=air*0.64+(seed/2147483648-1)*0.36;
-      out[p+k]=y+weight*air*(voice.breath+0.014*closure);
+      out[p+k]=y;
     }
     pitch=f; amps.set(target);
   }
@@ -115,9 +116,7 @@ export function renderPhrase(ctx,notes,voice=castFor(notes[0])){
 // Optional dry, mono performances, keyed by exact score title. Time zero is
 // the first beat, including written rests. Register a same-origin URL here.
 // A short take covers whole phrases only, with synthesis for the remainder.
-export const performances = new Map([
-  ['Twinkle Twinkle','sounds/kitty-twinkle.wav']
-]);
+export const performances = new Map();
 
 export function createSinger(ctx,notes,output,title){
   let take=null, closed=false;
@@ -162,7 +161,7 @@ export function createSinger(ctx,notes,output,title){
       source.start(when,Math.max(0,offset));
       source.stop(last.time+last.secs+group.delay);
       active.add(source);
-      source.onended=()=>{ active.delete(source); source.disconnect(); };
+      source.onended=()=>{ active.delete(source); source.disconnect(); group.buf=null; group.source=null; };
       group.source=source;
     }
     const g=ctx.createGain(), gain=g.gain;
@@ -193,7 +192,7 @@ export function createSinger(ctx,notes,output,title){
   }
   return {prepare,hit,ready,stop(){
     closed=true; take=null; request.abort();
-    for(const source of active) source.stop();
+    for(const source of active) source.stop(ctx.currentTime);
     active.clear(); groups.clear();
   }};
 }

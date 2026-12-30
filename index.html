@@ -25,10 +25,11 @@ import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 
 import { SONGS, TIERS, STARS_TO_UNLOCK, parseSong, timeAt, beatAt, spbAt, lanesFor, difficultyFor, chordAt, PRACTICE } from './songs.js?v=19';
-import { buildVenues } from './venues.js?v=12';
+import { buildVenues } from './venues.js?v=13';
 import { makePaw } from './paw.js?v=12';
-import { makeBand } from './band.js?v=13';
-const BUILD = 'v39'; // shown in the credits so you can tell a reload picked up the latest version; bump with songs.js?v=
+import { makePianist } from './pianist.js?v=40';
+import { makeBand } from './band.js?v=40';
+const BUILD = 'v40'; // shown in the credits so you can tell a reload picked up the latest version; bump with songs.js?v=
 
 
 // ---------- career progress (best stars/score per song, kept in this browser) ----------
@@ -97,8 +98,8 @@ function boom(at){ // firework: a low thump and a crackle, from where it burst
     g.gain.setValueAtTime(0.0001, t + delay); g.gain.exponentialRampToValueAtTime(gain, t + delay + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + delay + dur);
     s.connect(fl).connect(g).connect(p); s.start(t + delay, Math.random()); s.stop(t + delay + dur + 0.05); }
 }
-import { arrange } from './choir.js?v=38';
-import { createSinger } from './singer.js?v=39';
+import { arrange } from './choir.js?v=40';
+import { createSinger, syllable } from './singer.js?v=40';
 const voices = [], catPanners = [];
 function singerOutput(slot){
   if (!catPanners[slot]){
@@ -137,6 +138,7 @@ function applause(){ // clapping from six spots in the crowd, plus a few cats me
 }
 
 // ---------- renderer / scene ----------
+const inHeadset = () => renderer.xr.isPresenting;
 const renderer = new THREE.WebGLRenderer({ antialias:true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
@@ -238,8 +240,11 @@ const allBand = BAND_POS.map(([x, y, z], g) => {
   const riser = add(new THREE.CylinderGeometry(0.55, 0.6, 0.3, 32), lamb(0x2a1a3a), x, y+0.15, z);
   const ring = add(new THREE.TorusGeometry(0.56, 0.02, 8, 48), basic(ALL[g]), x, y+0.3, z); ring.rotation.x = Math.PI/2;
   const cat = makeCat(FURS[g], ALL[g]); cat.scale.setScalar(1.15); cat.position.set(x, y+0.3, z); cat.userData.baseY = y+0.3;
-  add(new THREE.CylinderGeometry(0.015, 0.015, 0.8), lamb(0x888888), 0, 0.4, 0.42, cat);
-  add(SPH, lamb(0x444444), 0, 0.82, 0.4, cat).scale.setScalar(0.04);
+  if(g===1) cat.userData.playPiano=makePianist(THREE,cat,FURS[g]);
+  const micX=g===1?-.31:0;
+  const micZ=g===1?.59:.42;
+  add(new THREE.CylinderGeometry(0.015, 0.015, 0.8), lamb(0x888888), micX, 0.4, micZ, cat);
+  add(SPH, lamb(0x444444), micX, 0.82, micZ, cat).scale.setScalar(0.04);
   cat.lookAt(0, y+0.3, 1); scene.add(cat);
   const spot = new THREE.SpotLight(ALL[g], 30, 0, 0.35, 0.6, 2); spot.position.set(x, y+6, z+1); spot.target = cat; scene.add(spot);
   cat.userData.spot = spot; cat.userData.extras = [riser, ring, spot];
@@ -272,7 +277,7 @@ musicStand.material.map = canvasTex(256, 184, (g, w, h) => { g.fillStyle = '#f4e
     for (let n=0; n<9; n++) { g.beginPath(); g.ellipse(30 + n*24, 22 + s*58 + ((n*5 + s*3) % 8)*3.5, 4.5, 3.2, -0.4, 0, 7); g.fill(); } } });
 musicStand.rotation.x = -0.6;
 VENUES[4].screens.forEach(s => { s.material.map = canvasTex(512, 288, (g, w, h) => { g.fillStyle = '#140a2a'; g.fillRect(0, 0, w, h);
-  g.textAlign = 'center'; g.fillStyle = '#fff'; g.font = 'bold 64px system-ui'; g.fillText('PURRFECT', w/2, 130); g.fillStyle = '#ffc94d'; g.fillText('PITCH', w/2, 200); });
+  g.textAlign = 'center'; g.fillStyle = '#fff'; g.font = 'bold 55px system-ui'; g.fillText('PURRFECT', w/2, 130); g.fillStyle = '#ffc94d'; g.fillText('PITCH', w/2, 200); });
   s.material.color.set(0xffffff); s.material.needsUpdate = true; });
 const mat4 = (x, y, z, rz, sx, sy=sx, sz=sx) => new THREE.Matrix4().compose(new THREE.Vector3(x,y,z),
   new THREE.Quaternion().setFromEuler(new THREE.Euler(0,0,rz)), new THREE.Vector3(sx,sy,sz));
@@ -418,7 +423,7 @@ const box = (g, x, y, w, h, r, fill) => { g.beginPath(); g.roundRect(x, y, w, h,
 const menu = makePanel(1.8, 1.4); menu.mesh.position.set(0, 2.5, -2.4); menu.mesh.lookAt(0, HEAD_Y, 0); // above the rising highway, facing you
 const MENU_H = 796, CARD_Y = 190, CARD_STEP = 120, CARD_H = 105, NAV_Y = 690, NAV_W = 260; // menu canvas layout, shared with hit-testing
 const hud = makePanel(1.2, 0.3); hud.mesh.position.set(0, 2.4, -3.2); hud.mesh.visible = false;
-const judge = makePanel(1.0, 0.25, 512); judge.mesh.position.set(0, HIT_Y+0.3, HIT_Z-0.9); judge.mesh.material.opacity = 0;
+const judge = makePanel(.74, .185, 512); judge.mesh.position.set(.82, HIT_Y+0.3, HIT_Z-0.9); judge.mesh.material.opacity = 0;
 
 function drawMenu(){ const v = TIERS[venue], open = unlocked(venue); menu.redraw((g, W, H) => {
   box(g, 0, 0, W, H, 40, 'rgba(20,10,35,0.9)');
@@ -505,7 +510,7 @@ function drawResults(){
     g.fillStyle = '#fff'; g.font = 'bold 44px system-ui'; g.fillText('The crowd lost patience', W/2, 260);
     g.font = '36px system-ui'; g.fillStyle = '#ffb3b3'; g.fillText(`${S.song.title}: ${Math.round((songNow() - S.t0)/S.secs*100)}% through · max combo ${S.maxCombo}`, W/2, 340);
     g.fillText('Missed notes drain the crowd meter. Sing to fill it.', W/2, 410);
-    g.fillStyle = '#fff'; g.font = 'bold 36px system-ui'; g.fillText('Pull a trigger (or press D) to continue', W/2, 700);
+    g.fillStyle = '#fff'; g.font = 'bold 36px system-ui'; g.fillText(inHeadset() ? 'Pull a trigger to continue' : 'Press D to continue', W/2, 700);
   });
   menu.redraw((g, W, H) => {
     box(g, 0, 0, W, H, 40, 'rgba(20,10,35,0.9)'); g.textAlign = 'center';
@@ -518,7 +523,7 @@ function drawResults(){
     g.fillStyle = '#8cff66'; g.font = 'bold 44px system-ui';
     if (S.newVenue) g.fillText(`New venue unlocked: ${TIERS[Math.floor(S.idx/4)+1].venue}!`, W/2, 570);
     else if (S.newBest) g.fillText('New best score!', W/2, 570);
-    g.fillStyle = '#fff'; g.font = 'bold 36px system-ui'; g.fillText('Pull a trigger (or press D) to continue', W/2, 700);
+    g.fillStyle = '#fff'; g.font = 'bold 36px system-ui'; g.fillText(inHeadset() ? 'Pull a trigger to continue' : 'Press D to continue', W/2, 700);
   });
 }
 
@@ -561,6 +566,7 @@ function startSong(i, song = SONGS[i]){ // i = -1: the tutorial's practice (4 la
   state = 'play'; menu.mesh.visible = false; hud.mesh.visible = true; drawHud(); needCalib = 3;
 }
 function clearNotes(){
+  backing?.reset();
   S?.singer.stop();
   voices.forEach(v => v.stop(ctx.currentTime));
   voices.length = 0;
@@ -581,7 +587,7 @@ function endSong(){
   if (S.idx >= 0) { best[S.song.title] = { stars: Math.max(S.stars, prev?.stars || 0), score: Math.max(S.score, prev?.score || 0) }; saveBest(); }
   S.newVenue = k+1 < TIERS.length && !wasOpen && unlocked(k+1);
   S.newBest = !prev || S.score > prev.score;
-  state = 'results'; clearNotes(); applause(); cheerUntil = perfNow() + 4; drawResults(); menu.mesh.visible = true;
+  state = 'results'; hud.mesh.visible = false; clearNotes(); applause(); cheerUntil = perfNow() + 4; drawResults(); menu.mesh.visible = true;
   celebrate(true); setTimeout(() => celebrate(true), 1600); // the finale
 }
 // the venue's band plays the song's chord chart, one pulse at a time, scheduled ~0.2 s ahead on the audio clock
@@ -602,7 +608,7 @@ const METER_START = 1, METER_HIT = 0.03, meterDrain = () => 0.03 + 0.005*venue;
 function miss(n){ lastMissT = perfNow(); n.judged = n.missed = true; n.mesh.material = MISS_MAT; if (n.tail) n.tail.visible = false;
   S.combo = 0; S.miss++; S.meter -= meterDrain(); showJudge('MISS', '#ff6b6b'); drawHud(); if (S.meter <= 0 && S.idx >= 0) failSong(); }
 function failSong(){
-  S.failed = true; S.stars = 0; state = 'results'; clearNotes(); cheerUntil = 0; showJudge('BOOOO!', '#ff4d4d'); drawResults(); menu.mesh.visible = true;
+  S.failed = true; S.stars = 0; state = 'results'; hud.mesh.visible = false; clearNotes(); cheerUntil = 0; showJudge('BOOOO!', '#ff4d4d'); drawResults(); menu.mesh.visible = true;
 }
 // canHold=false: a baton flick without the trigger down plays a hold note as a plain tap
 function press(lane, ctrl, canHold = true, age = 0){
@@ -704,8 +710,8 @@ const ctrls = [0, 1].map(i => {
   c.userData.held = new Set(); // lanes whose long note this baton is holding
   c.addEventListener('selectstart', () => { c.userData.triggerDown = true; trigger(c); });
   c.addEventListener('selectend', () => { c.userData.triggerDown = false; c.userData.held.forEach(release); c.userData.held.clear(); });
-  c.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -6)]),
-    new THREE.LineBasicMaterial({ color:0xffffff, transparent:true, opacity:0.5 })));
+  c.userData.laser = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -6)]),
+    new THREE.LineBasicMaterial({ color:0xffffff, transparent:true, opacity:0.5 })); c.add(c.userData.laser);
   c.userData.baton = add(new THREE.CylinderGeometry(0.008, 0.012, 0.3).rotateX(Math.PI/2).translate(0, 0, -0.15), lamb(0xf5deb3), 0, 0, 0, c); // conductor baton
   c.userData.tip = add(SPH, basic(0xffffff), 0, 0, -0.3, c); c.userData.tip.scale.setScalar(0.015);
   const paw = makePaw(THREE); c.add(paw); // white-gloved cat paw holding the baton
@@ -755,7 +761,10 @@ function tick(){
   const time = perfNow(), dt = Math.min(0.1, time - lastTime); lastTime = time;
   let beatPos = time*1.5, exc = 0.06;
   if (renderer.xr.isPresenting && needCalib > 0 && --needCalib === 0) calibrate();
-  ctrls.forEach(c => { maestro(c, time, dt);
+  labels.visible = !inHeadset();
+  ctrls.forEach(c => {
+    c.userData.laser.visible = state!=='play' || paused;
+    maestro(c, time, dt);
     const u = c.userData, holding = state === 'play' && S.holds.some(h => h?.ctrl === c), k = state === 'play' ? Math.min(S.combo, 40)/40 : 0;
     if (holding) u.baton.material.emissive.setRGB(1, 0.5 + 0.15*Math.sin(time*12), 0.05); // on fire while holding a long note
     else u.baton.material.emissive.setRGB(1, 0.8, 0.3).multiplyScalar(k*(0.6 + 0.4*Math.sin(time*10)) + (u.triggerDown ? 0.25 : 0)); // gold hype with the combo
@@ -829,9 +838,13 @@ function tick(){
     const u = c.userData, voice = voices[LAY[i]];
     const age = voice ? songNow()-voice.start : -1;
     const k = age < 0 ? 0 : Math.max(0, Math.min(1, age/0.055, (voice.end-songNow())/0.13));
-    const lift = k*(0.82 + 0.18*Math.cos(age*12));
+    const vowel=voice ? syllable(age,Math.max(.01,voice.end-voice.start)) : 0;
+    const lift=k*(.24+.76*Math.sin(Math.PI*vowel));
+    if(u.playPiano) u.playPiano(state==='play' ? backing.events : null,ctx?songNow():0,dt);
+    u.mouth.scale.x=.05-.022*k*vowel;
+    u.head.rotation.z=.055*Math.sin(beatPos*Math.PI)*(u.playPiano?1:k);
     u.mouth.scale.y = 0.01 + 0.07*lift; u.head.rotation.x = -0.25*lift;
-    c.position.y = u.baseY + Math.abs(Math.cos(beatPos*Math.PI))*0.03 + 0.06*lift; u.spot.intensity = 30 + 70*k; });
+    c.position.y = u.baseY + (u.playPiano ? 0 : Math.abs(Math.cos(beatPos*Math.PI))*0.03 + 0.06*lift); u.spot.intensity = 30 + 70*k; });
   arms.forEach((a, s) => a.rotation.x = 0.2 + 0.8*Math.pow(1 - ((beatPos + s*0.5) % 1 + 1) % 1, 3));
   pads.forEach((p, i) => { p.userData.glow *= Math.exp(-9*dt); p.material.color.copy(LANES[i]).multiplyScalar(0.45 + 0.55*p.userData.glow); p.scale.setScalar(1 + 0.3*p.userData.glow); });
   bursts.forEach(b => { const k = (time - b.userData.t)/0.35; b.visible = k < 1; if (k < 1) { b.scale.setScalar(1 + k*1.5); b.material.opacity = 1 - k; } });

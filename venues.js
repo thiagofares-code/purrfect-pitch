@@ -167,10 +167,11 @@ export function buildVenues({ THREE, scene, add, lamb, basic, canvasTex }){
       const tx = 15*Math.sin(a), tz = 15*Math.cos(a), ty = FLOOR + 1.6;
       const b = add(beamGeo, noFog(0xdfe8ff, { transparent:true, opacity:0.035, blending:THREE.AdditiveBlending, depthWrite:false, side:THREE.DoubleSide }), x, 15.4, z, g);
       b.lookAt(tx, ty, tz); b.scale.set(0.7, 0.7, Math.hypot(x - tx, 15.4 - ty, z - tz)); }
-    // two big screens (the game fills them with a live camera feed)
+    // Keep each frame parallel to its screen so the bezel cannot cover the title.
     const screens = [-1, 1].map(s => { const x = 11*s, z = -15;
       const frame = add(new THREE.BoxGeometry(9.6, 5.6, 0.3), lamb(0x111111), x, 9.5, z - 0.2, g); frame.lookAt(0, 9.5, 0);
-      const sc = add(new THREE.PlaneGeometry(9, 5.06), noFog(0x223344), x, 9.5, z, g); sc.lookAt(0, 9.5, 0); return sc; });
+      const sc = add(new THREE.PlaneGeometry(9, 5.06), noFog(0x223344), x, 9.5, z, g); sc.lookAt(0, 9.5, 0);
+      frame.position.copy(sc.position); frame.quaternion.copy(sc.quaternion); frame.translateZ(-0.18); return sc; });
     stars(g, 200, 0.45);
     venues.push({ group:g, crowd: crowd.filter((_, i) => i % 3 === 0), curtains:'none', sign:false, fog:[40, 120], fx:{ fireworks:true, confetti:true, fountains:true }, screens,
       fireworkAt: () => { const a = R(0, Math.PI*2), r = R(16, 26); return new THREE.Vector3(r*Math.sin(a), R(20, 32), r*Math.cos(a)); }, update(){} }); }
