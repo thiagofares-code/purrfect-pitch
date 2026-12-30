@@ -28,7 +28,7 @@ import { SONGS, TIERS, STARS_TO_UNLOCK, parseSong, timeAt, beatAt, spbAt, lanesF
 import { buildVenues } from './venues.js?v=12';
 import { makePaw } from './paw.js?v=12';
 import { makeBand } from './band.js?v=13';
-const BUILD = 'v36'; // shown in the credits so you can tell a reload picked up the latest version; bump with songs.js?v=
+const BUILD = 'v37'; // shown in the credits so you can tell a reload picked up the latest version; bump with songs.js?v=
 const hz = m => 440 * 2 ** ((m-69)/12);
 
 // ---------- career progress (best stars/score per song, kept in this browser) ----------
@@ -99,7 +99,7 @@ function boom(at){ // firework: a low thump and a crackle, from where it burst
 }
 // Prefer complete recordings near the original pitch. Resample between anchors so
 // the colour changes with pitch, without squeezing the entire cry into each tap.
-import { VOICE_DEFS, SLOT_VOICE, arrange, tuneVoice } from './choir.js?v=36';
+import { VOICE_DEFS, SLOT_VOICE, arrange, tuneVoice } from './choir.js?v=37';
 const samples = VOICE_DEFS.map(() => []);
 const catPanners = [], voices = []; // per choir cat: its fixed 3D position, and the note it is singing
 const catPanner = (slot, at) => catPanners[slot] ||= (p => (p.connect(voiceBus), p))(panner(at, 2, true));
@@ -136,11 +136,108 @@ function vowel(buf, midi){
   return { loopStart:start/sr, loopEnd:end/sr };
 }
 
+// A phrase has one running vowel. A hit reshapes its pitch and breath;
+// the next pitch is never scheduled until the player actually hits it.
+let leadLine = null;
+function singLead(note, slot, t, duration, strength, sustain){
+  const m = note.midi;
+  const link = note.connect && sustain;
+  const end = t + duration + (link ? 0.115 : 0);
+  const prev = leadLine;
+  const joined = prev && prev.index === note.previous && t < prev.end-0.008;
+  if (!joined){
+    prev?.stop(t);
+    leadLine = null;
+    // A single lead timbre across the pads. Reserve the other voices for harmonies.
+    const primary = note.center > 82 ? 2 : 0;
+    const pool = samples[primary].length ? samples[primary] : samples[2-primary];
+    const v = pool.reduce((best, s) => !best || Math.abs(s.midi-note.center)<Math.abs(best.midi-note.center) ? s : best, null);
+    if (!v) return meow(m,t,duration,0.3*strength,slot);
+    const src = ctx.createBufferSource(), breath = ctx.createGain(), vowel = ctx.createBiquadFilter();
+    src.buffer = v.buf; src.loop = true; src.loopStart = v.loopStart; src.loopEnd = v.loopEnd;
+    vowel.type = 'lowpass'; vowel.Q.value = 0.35;
+    const vib = ctx.createOscillator(), depth = ctx.createGain();
+    vib.frequency.value = 4.6+Math.random()*0.5;
+    depth.gain.value = 0;
+    vib.connect(depth).connect(src.detune);
+    src.connect(vowel).connect(breath);
+    const cut = ctx.createGain();
+    breath.connect(cut);
+    leadLine = { src, vib, cut, base:v.midi, gain:breath.gain, tone:vowel.frequency, depth:depth.gain,
+      stop(now){
+        if (now >= this.end) return;
+        this.end = Math.min(this.end,now+0.045);
+        cut.gain.setTargetAtTime(0,now,0.009);
+        src.stop(this.end); vib.stop(this.end);
+      }
+    };
+    src.start(t,0.04); vib.start(t);
+  }
+  const line = leadLine, {src,vib,cut,gain,tone,depth} = line;
+  const pitch = src.playbackRate, rate = hz(m)/hz(line.base);
+  const repeat = joined && line.m === m;
+  const glide = Math.min(duration*0.33,0.035+0.006*Math.abs(m-(line.m ?? m)));
+  const peak = 0.65*strength*(repeat ? 0.85 : 1);
+  const release = link ? end-0.095 : end-Math.min(0.16,duration*0.38);
+  if (joined){
+    for (const param of [gain,tone,depth]) param.cancelAndHoldAtTime(t);
+    // Anchor the old pitch at contact. Otherwise the next exponential ramp
+    // can start at the previous attack and slide throughout the whole note.
+    pitch.cancelScheduledValues(t);
+    pitch.setValueAtTime(hz(line.m)/hz(line.base),t);
+    line.face.end = Math.min(line.face.end,t+0.05);
+    if (repeat){
+      // Briefly close the mouth for a new syllable without restarting the take.
+      gain.linearRampToValueAtTime(peak*0.34,t+0.016);
+      tone.linearRampToValueAtTime(1100,t+0.017);
+    }
+  } else {
+    pitch.setValueAtTime(rate*0.955,t);
+    gain.setValueAtTime(0,t);
+    tone.setValueAtTime(950,t);
+  }
+  pitch.exponentialRampToValueAtTime(rate,t+glide);
+  pitch.setValueAtTime(rate,release);
+  if (!link) pitch.exponentialRampToValueAtTime(rate*0.96,end);
+  gain.linearRampToValueAtTime(peak,t+(repeat ? 0.045 : 0.028));
+  gain.linearRampToValueAtTime(peak*(link ? 0.88 : 0.76),release);
+  gain.linearRampToValueAtTime(0,end);
+  tone.linearRampToValueAtTime(3600,t+Math.min(0.09,duration*0.4));
+  tone.linearRampToValueAtTime(link ? 3000 : 2200,release);
+  tone.linearRampToValueAtTime(1100,end);
+  depth.linearRampToValueAtTime(0,t+0.025);
+  if (duration > 0.42){
+    depth.setValueAtTime(0,t+0.18);
+    depth.linearRampToValueAtTime(12,Math.min(release,t+0.53));
+  }
+  if (line.slot !== slot){
+    const route = ctx.createGain();
+    route.gain.setValueAtTime(joined ? 0 : 1,t);
+    route.gain.linearRampToValueAtTime(1,t+0.055);
+    const pos = allBand[slot].getWorldPosition(new THREE.Vector3()); pos.y += 1;
+    cut.connect(route).connect(catPanner(slot,pos));
+    if (line.route){
+      line.route.gain.cancelAndHoldAtTime(t);
+      line.route.gain.linearRampToValueAtTime(0,t+0.055);
+    }
+    line.route = route;
+  }
+  src.stop(end); vib.stop(end);
+  const face = { start:t, end, m, stop(now){
+    if (line.face === this) line.stop(now);
+    this.end = Math.min(this.end,now+0.045);
+  }};
+  Object.assign(line,{ face, slot, m, end, index:note.index });
+  voices[slot] = face;
+  return face;
+}
+
+
 function meow(m, t, len, vol=0.3, slot=-1, at=null){
   const family = SLOT_VOICE[slot] ?? 0, pool = samples[family];
   const v = pool.reduce((best, s) => !best || Math.abs(s.midi-m) < Math.abs(best.midi-m) ? s : best, null);
   const prev = voices[slot], joined = prev && prev.end > t-0.045;
-  prev?.stop(t);
+  if (prev !== leadLine?.face) prev?.stop(t);
   const gain = ctx.createGain(), g = gain.gain, cut = ctx.createGain();
   gain.connect(cut);
   if (slot >= 0) cut.connect(catPanner(slot, allBand[slot].getWorldPosition(new THREE.Vector3()).setY(allBand[slot].position.y+1)));
@@ -629,6 +726,7 @@ function startSong(i, song = SONGS[i]){ // i = -1: the tutorial's practice (4 la
   state = 'play'; menu.mesh.visible = false; hud.mesh.visible = true; drawHud(); needCalib = 3;
 }
 function clearNotes(){
+  leadLine?.stop(ctx.currentTime); leadLine = null;
   voices.forEach(v => v.stop(ctx.currentTime));
   voices.length = 0;
   ctrls.forEach(c => c.userData.held.clear());
@@ -701,7 +799,11 @@ function sing(hit, bd, lane, ctrl, canHold){
   if (hit.hold && !hold) hit.tail.visible = false;
   const len = hold ? Math.max(0.2, hit.end-now+0.06) : hit.tapLength;
   const slot = LAY[lane], strength = ctrl ? ctrl.userData.strength ?? 1 : 1;
-  const voice = meow(hit.midi, ctx.currentTime, len, (slot === 2 ? 0.42 : 0.3)*strength*hit.accent, slot);
+  const sustain = !hit.hold || hold;
+  const duration = sustain ? Math.max(0.14,hit.time+hit.secs-now) : len;
+  const voice = hit.harmony
+    ? meow(hit.midi, ctx.currentTime, len, 0.21*strength*hit.accent, slot)
+    : singLead(hit, slot, ctx.currentTime, duration, strength, sustain);
   if (hold) { hit.holding = true; hit.tail.material.opacity = 0.95; S.holds[lane] = { n:hit, voice, ctrl }; ctrl?.userData.held.add(lane); }
   band[lane].userData.singT = perfNow(); bursts[lane].userData.t = perfNow();
   for (let k=0; k<10; k++) spark(pads[lane].getWorldPosition(TIP), LANES[lane]);

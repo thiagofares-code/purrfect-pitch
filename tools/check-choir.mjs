@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import { SONGS, PRACTICE, parseSong, difficultyFor, lanesFor } from '../songs.js';
 import { arrange, SLOT_VOICE, VOICE_DEFS } from '../choir.js';
 
@@ -13,6 +13,19 @@ for (const [i,song] of [...SONGS,PRACTICE].entries()){
   notes.forEach((n,j)=>{
     const src = score.notes[j], v = VOICE_DEFS[SLOT_VOICE[layout[n.lane]]];
     assert.equal(n.midi-src.midi,shift);
+    if (n.harmony){
+      assert.equal(n.t,notes[j-1].t);
+      assert.equal(n.previous,undefined);
+    } else {
+      assert.ok(Math.abs(n.midi-n.center)<=4.5);
+      if (n.previous!==undefined){
+        const prior=notes[n.previous];
+        assert.equal(prior.phrase,n.phrase);
+        assert.equal(prior.connect,true);
+        assert.equal(prior.center,n.center);
+        assert.ok(Math.abs(prior.t+prior.secs-n.t)<0.001);
+      }
+    }
     assert.equal(n.t,src.t);
     assert.equal(n.secs,src.secs);
     assert.equal(n.lane,src.lane);

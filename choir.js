@@ -57,5 +57,41 @@ export function arrange(score, layout){
     return { ...n, midi:n.midi+shift, tapLength:Math.min(0.52, Math.max(0.17, n.secs*gate)),
       accent:repeat ? 0.88 : 1 };
   });
-  return { ...score, shift, notes, chords };
+  return { ...score, shift, notes:phraseNotes(notes), chords };
+}
+
+// Plan breaths on the melody, independently of the pad playing each note.
+// parseSong places the lead first in each simultaneous pair.
+export function phraseNotes(notes){
+  let lead, first, low, high, runs = 0;
+  for (const [index,n] of notes.entries()){
+    if (lead && n.t === lead.t) { n.harmony = true; continue; }
+    const together = lead && Math.abs(n.t-lead.t-lead.secs) < 0.001;
+    const span = Math.max(high,n.midi)-Math.min(low,n.midi);
+    if (!together || span > 9 || n.t-first >= 2.6 || Math.abs(n.midi-lead.midi)>7){
+      first = n.t;
+      low = high = n.midi;
+      runs++;
+    } else {
+      low = Math.min(low,n.midi);
+      high = Math.max(high,n.midi);
+      n.previous = lead.index;
+      lead.connect = true;
+    }
+    n.index = index;
+    n.phrase = runs;
+    lead = n;
+  }
+  // Choose the same recording across the phrase, close to its pitch centre.
+  const bounds = [];
+  for (const n of notes) if (!n.harmony){
+    const b = bounds[n.phrase] ||= [n.midi,n.midi];
+    b[0] = Math.min(b[0],n.midi);
+    b[1] = Math.max(b[1],n.midi);
+  }
+  for (const n of notes) if (!n.harmony){
+    const [lo,hi] = bounds[n.phrase];
+    n.center = (lo+hi)/2;
+  }
+  return notes;
 }
